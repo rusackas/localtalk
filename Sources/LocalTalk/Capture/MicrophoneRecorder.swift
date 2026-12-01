@@ -10,6 +10,8 @@ class MicrophoneRecorder {
     // live-mode snapshots), so guard it.
     private var samples: [Float] = []
     private let samplesLock = NSLock()
+    // When the tap last delivered a buffer (system uptime); guarded by samplesLock.
+    private var lastBufferArrival: TimeInterval = 0
     private(set) var isRecording = false
 
     private let targetFormat = AVAudioFormat(
@@ -55,7 +57,10 @@ class MicrophoneRecorder {
     }
 
     func start() throws {
-        samplesLock.withLock { samples = [] }
+        samplesLock.withLock {
+            samples = []
+            lastBufferArrival = 0
+        }
         guard refreshInputNodeIfNeeded() else { throw RecorderError.noInputDevice }
         let inputNode = engine.inputNode
         let nativeFormat = inputNode.outputFormat(forBus: 0)
@@ -76,11 +81,35 @@ class MicrophoneRecorder {
         isRecording = true
     }
 
+    /// Stops once the audio up to `delay` seconds from now has been captured.
+    ///
+    /// The tap delivers audio in chunks (about 0.1 s), so stopping the instant
+    /// the key is released would throw away whatever was in the chunk still
+    /// being filled: the end of the last word. Instead, wait for the first
+    /// chunk that arrives after the deadline, which adds up to one chunk of
+    /// waiting on top of `delay`. `isRecording` stays true meanwhile.
+    @MainActor
+    func stop(after delay: TimeInterval) async -> [Float] {
+        let deadline = ProcessInfo.processInfo.systemUptime + max(0, delay)
+        // Don't hang if the device stops delivering (e.g. it was unplugged).
+        let giveUp = deadline + 0.5
+        while samplesLock.withLock({ lastBufferArrival }) < deadline,
+              ProcessInfo.processInfo.systemUptime < giveUp {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return stop()
+    }
+
     func stop() -> [Float] {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         isRecording = false
-        return samplesLock.withLock { samples }
+        // The tap is gone, so nothing else is using the converter now.
+        let tail = converter.map { Self.flush($0, to: targetFormat) } ?? []
+        return samplesLock.withLock {
+            samples.append(contentsOf: tail)
+            return samples
+        }
     }
 
     /// The audio captured so far in the current recording (16 kHz mono), for
@@ -130,8 +159,24 @@ class MicrophoneRecorder {
 
     private func convert(_ inputBuffer: AVAudioPCMBuffer, using converter: AVAudioConverter) {
         let converted = Self.resample(inputBuffer, using: converter, to: targetFormat)
-        guard !converted.isEmpty else { return }
-        samplesLock.withLock { samples.append(contentsOf: converted) }
+        samplesLock.withLock {
+            samples.append(contentsOf: converted)
+            lastBufferArrival = ProcessInfo.processInfo.systemUptime
+        }
+    }
+
+    /// Drains the few milliseconds the sample-rate converter holds back in its
+    /// filter, then resets it for the next recording.
+    static func flush(_ converter: AVAudioConverter, to targetFormat: AVAudioFormat) -> [Float] {
+        defer { converter.reset() }
+        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: 4096) else { return [] }
+        let status = converter.convert(to: outputBuffer, error: nil) { _, outStatus in
+            outStatus.pointee = .endOfStream
+            return nil
+        }
+        guard status != .error,
+              let channelData = outputBuffer.floatChannelData?[0] else { return [] }
+        return Array(UnsafeBufferPointer(start: channelData, count: Int(outputBuffer.frameLength)))
     }
 
     /// Converts one captured buffer (device rate/channels) to the target format

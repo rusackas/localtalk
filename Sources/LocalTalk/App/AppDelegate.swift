@@ -16,6 +16,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var transcriptionChain: Task<Void, Never>?
     private var pendingTranscriptions = 0
     private var liveDictation: LiveDictation?
+    // True between the key being released and the recording actually stopping
+    // (see RecordingSettings.stopDelay).
+    private var stoppingRecording = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -238,12 +241,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleKeyUp() {
-        guard recorder.isRecording else { return }
+        guard recorder.isRecording, !stoppingRecording else { return }
+        stoppingRecording = true
+        // The icon stays red and the stop sound waits until the mic is really
+        // off, so the sound can't end up in the recording.
+        Task { @MainActor in
+            let samples = await recorder.stop(after: RecordingSettings.stopDelay)
+            stoppingRecording = false
+            finishRecording(samples)
+        }
+    }
+
+    private func finishRecording(_ samples: [Float]) {
         let elapsed = recordingStartTime.map { Date().timeIntervalSince($0) } ?? 0
         recordingStartTime = nil
         UsageStats.addRecording(seconds: elapsed)
 
-        let samples = recorder.stop()
         AudioFeedback.play()
         statusBar.setState(.processing)
 

@@ -6,6 +6,8 @@ class SettingsWindowController: NSWindowController {
     private var soundPopUp: NSPopUpButton!
     private var micPopUp: NSPopUpButton!
     private var micChoices: [InputDeviceSettings.Choice] = []
+    private var stopDelaySlider: NSSlider!
+    private var stopDelayLabel: NSTextField!
     private var modelPopUp: NSPopUpButton!
     private var languagePopUp: NSPopUpButton!
     private var insertionPopUp: NSPopUpButton!
@@ -46,6 +48,8 @@ class SettingsWindowController: NSWindowController {
         launchAtLoginCheck.state = LaunchAtLogin.isEnabled ? .on : .off
         soundPopUp.selectItem(at: FeedbackSound.allCases.firstIndex(of: AudioFeedback.selected) ?? 0)
         reloadMicrophones()
+        stopDelaySlider.integerValue = RecordingSettings.stopDelayMs
+        updateStopDelayLabel()
         modelPopUp.selectItem(at: ModelSize.allCases.firstIndex(of: TranscriptionSettings.modelSize) ?? 0)
         languagePopUp.selectItem(at: Language.allCases.firstIndex(of: TranscriptionSettings.language) ?? 0)
         insertionPopUp.selectItem(at: InsertionMode.allCases.firstIndex(of: OutputSettings.insertionMode) ?? 0)
@@ -64,6 +68,10 @@ class SettingsWindowController: NSWindowController {
         }
         let selected = InputDeviceSettings.selectedUID
         micPopUp.selectItem(at: micChoices.firstIndex { $0.uid == selected } ?? 0)
+    }
+
+    private func updateStopDelayLabel() {
+        stopDelayLabel.stringValue = "\(RecordingSettings.snapped(stopDelaySlider.doubleValue)) ms"
     }
 
     private func updateStats() {
@@ -109,6 +117,23 @@ class SettingsWindowController: NSWindowController {
         micPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
         micPopUp.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
         stack.addArrangedSubview(labeledRow("Microphone:", control: micPopUp))
+
+        stopDelaySlider = NSSlider(value: Double(RecordingSettings.defaultStopDelayMs), minValue: 0,
+                                   maxValue: Double(RecordingSettings.maxStopDelayMs),
+                                   target: self, action: #selector(stopDelayChanged))
+        stopDelaySlider.widthAnchor.constraint(equalToConstant: 150).isActive = true
+        stopDelayLabel = NSTextField(labelWithString: "")
+        stopDelayLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        let stopDelayControls = NSStackView(views: [stopDelaySlider, stopDelayLabel])
+        stopDelayControls.spacing = 8
+        stack.addArrangedSubview(labeledRow("Stop delay:", control: stopDelayControls))
+
+        let stopDelayNote = NSTextField(wrappingLabelWithString:
+            "Keeps recording briefly after you release the key, so the end of your last word isn't cut off.")
+        stopDelayNote.font = .systemFont(ofSize: 11)
+        stopDelayNote.textColor = .secondaryLabelColor
+        stopDelayNote.preferredMaxLayoutWidth = 380
+        stack.addArrangedSubview(stopDelayNote)
 
         soundPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
         FeedbackSound.allCases.forEach { soundPopUp.addItem(withTitle: $0.displayName) }
@@ -201,7 +226,7 @@ class SettingsWindowController: NSWindowController {
         return box
     }
 
-    private func labeledRow(_ text: String, control: NSControl) -> NSStackView {
+    private func labeledRow(_ text: String, control: NSView) -> NSStackView {
         let label = NSTextField(labelWithString: text)
         label.widthAnchor.constraint(equalToConstant: 150).isActive = true
         let row = NSStackView(views: [label, control])
@@ -216,6 +241,11 @@ class SettingsWindowController: NSWindowController {
     @objc private func soundChanged() {
         let selected = FeedbackSound.allCases[soundPopUp.indexOfSelectedItem]
         AudioFeedback.preview(selected)
+    }
+
+    @objc private func stopDelayChanged() {
+        stopDelaySlider.integerValue = RecordingSettings.snapped(stopDelaySlider.doubleValue)
+        updateStopDelayLabel()
     }
 
     @objc private func insertionChanged() {
@@ -243,6 +273,7 @@ class SettingsWindowController: NSWindowController {
             let mic = micChoices[micPopUp.indexOfSelectedItem]
             InputDeviceSettings.select(uid: mic.uid, name: mic.name)
         }
+        RecordingSettings.stopDelayMs = RecordingSettings.snapped(stopDelaySlider.doubleValue)
         TranscriptionSettings.modelSize = ModelSize.allCases[modelPopUp.indexOfSelectedItem]
         TranscriptionSettings.language = Language.allCases[languagePopUp.indexOfSelectedItem]
         OutputSettings.insertionMode = InsertionMode.allCases[insertionPopUp.indexOfSelectedItem]

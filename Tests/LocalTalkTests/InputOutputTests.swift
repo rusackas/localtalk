@@ -66,6 +66,32 @@ struct AudioCaptureTests {
         #expect(peak > 0.2 && peak < 1.0)
     }
 
+    @Test func flushReturnsTheAudioTheConverterHeldBack() throws {
+        let first = sineBuffer(rate: 48_000, channels: 2, seconds: 0.1)
+        let converter = try #require(AVAudioConverter(from: first.format, to: target))
+        var output: [Float] = []
+        for _ in 0..<10 {
+            output += MicrophoneRecorder.resample(sineBuffer(rate: 48_000, channels: 2, seconds: 0.1),
+                                                  using: converter, to: target)
+        }
+        let heldBack = 16_000 - output.count
+        let tail = MicrophoneRecorder.flush(converter, to: target)
+        #expect(heldBack > 0 && tail.count == heldBack)
+
+        // The converter is reset, so it can be reused for the next recording.
+        // (A fresh stream holds the same few ms back again.)
+        let again = MicrophoneRecorder.resample(first, using: converter, to: target)
+        #expect(again.count == 1_600 - heldBack)
+    }
+
+    @Test("Stop delay is clamped to 0–1000 ms and snaps to 25 ms steps", arguments: [
+        (-40.0, 0), (0.0, 0), (112.0, 100), (113.0, 125), (125.0, 125), (990.0, 1000), (5_000.0, 1000),
+    ])
+    func stopDelaySnapping(raw: Double, expected: Int) {
+        #expect(RecordingSettings.snapped(raw) == expected)
+        #expect(RecordingSettings.clamped(Int(raw)) == min(max(Int(raw), 0), 1000))
+    }
+
     @Test func usableFormatRequiresRateAndChannels() {
         #expect(MicrophoneRecorder.isUsable(target))
         #expect(MicrophoneRecorder.isUsable(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!))
