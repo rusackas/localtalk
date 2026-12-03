@@ -137,3 +137,31 @@ struct ShortRecordingTests {
         #expect(WhisperTranscriber.paddedForDecoding(samples) == samples)
     }
 }
+
+@Suite("Non-speech annotations")
+struct AnnotationTests {
+    @Test("Annotations are removed and speech is kept", arguments: [
+        ("book a hotel near the conference center. [BLANK_AUDIO]", "book a hotel near the conference center."),
+        ("[BLANK_AUDIO]", ""),
+        ("[ Silence ]", ""),
+        ("(keyboard clicking) (cat meowing) [ Pause ] Please schedule the review", "Please schedule the review"),
+        ("(keyboard clicking)", ""),
+        ("*sigh*", ""),
+        ("Hello [MUSIC] there", "Hello there"),
+        ("Done [BLANK_AUDIO].", "Done."),
+        ("[BLANK_AUDIO] .", ""),
+        ("Plain sentence, nothing to strip.", "Plain sentence, nothing to strip."),
+        ("Send it to Sam (the new one) today", "Send it to Sam (the new one) today"),
+        ("That costs 5 * 3 dollars", "That costs 5 * 3 dollars"),
+    ])
+    func strip(input: String, expected: String) {
+        #expect(WhisperTranscriber.stripAnnotations(input) == expected)
+    }
+
+    @Test func annotationSplitAcrossWordsIsDropped() {
+        let words = [" center.", " [", "BLANK", "_AUDIO", "]", " Next"]
+        #expect(WhisperTranscriber.spokenIndices(words) == [0, 5])
+        #expect(WhisperTranscriber.spokenIndices([" [BLANK_AUDIO]", " hi"]) == [1])
+        #expect(WhisperTranscriber.spokenIndices([" plain", " words"]) == [0, 1])
+    }
+}

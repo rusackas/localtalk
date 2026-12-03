@@ -56,9 +56,10 @@ class WhisperTranscriber {
         try await run(samples: samples, from: start, wordTimestamps: true).flatMap { segment -> [Word] in
             let text = Self.clean(segment.text)
             guard !text.isEmpty, !Self.isNoise(text) else { return [] }
-            return (segment.words ?? []).compactMap { w in
-                let word = Self.clean(w.word)
-                return word.isEmpty ? nil : Word(text: word, start: w.start, end: w.end)
+            let words = segment.words ?? []
+            return Self.spokenIndices(words.map(\.word)).compactMap { i in
+                let word = Self.clean(words[i].word)
+                return word.isEmpty ? nil : Word(text: word, start: words[i].start, end: words[i].end)
             }
         }
     }
@@ -101,7 +102,37 @@ class WhisperTranscriber {
     }
 
     private static func clean(_ text: String) -> String {
-        stripTokens(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        stripAnnotations(stripTokens(text))
+    }
+
+    /// Removes Whisper's descriptions of non-speech, which it writes for silence
+    /// or noise at the edges of a recording: "[BLANK_AUDIO]", "[ Silence ]",
+    /// "(keyboard clicking)", "*sigh*". Square brackets are always annotations.
+    /// Parentheses and asterisks could be dictated text, so those only go when
+    /// they open the segment or are all there is to it.
+    static func stripAnnotations(_ text: String) -> String {
+        var result = text.replacingOccurrences(of: #"\[[^\]]*\]"#, with: " ", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"^(\s*(\([^)]*\)|\*[^*]+\*))+\s*"#, with: "",
+                                             options: .regularExpression)
+        result = result.replacingOccurrences(of: #"\s+([.,!?;:])"#, with: "$1", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        result = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Punctuation left behind by an annotation is not a transcript.
+        return result.contains(where: { $0.isLetter || $0.isNumber }) ? result : ""
+    }
+
+    /// Indices of the words that are speech, for word-level output where an
+    /// annotation arrives split up ("[", "BLANK", "_AUDIO", "]").
+    static func spokenIndices(_ words: [String]) -> [Int] {
+        var depth = 0
+        var kept: [Int] = []
+        for (i, word) in words.enumerated() {
+            let opens = word.filter { $0 == "[" }.count
+            let closes = word.filter { $0 == "]" }.count
+            if depth == 0 && opens == 0 && closes == 0 { kept.append(i) }
+            depth = max(0, depth + opens - closes)
+        }
+        return kept
     }
 
     static func stripTokens(_ text: String) -> String {
